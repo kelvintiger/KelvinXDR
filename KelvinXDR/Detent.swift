@@ -56,15 +56,54 @@ enum Detent {
     ///
     /// - fine: quarter notches, for Option+Shift. Below 100% that is exactly the 1/64 macOS
     ///   uses; above it, a 1.0407 light ratio.
-    static func next(from current: Float, up: Bool, ceiling: Float, fine: Bool) -> Float {
+    ///
+    /// - extraDim: below `dimFloor` the grid becomes `dimStep` (a quarter of it with `fine`),
+    ///   so the keys reach the gamma-dimmed slice instead of jumping from 1/16 straight to off.
+    static func next(from current: Float, up: Bool, ceiling: Float, fine: Bool,
+                     extraDim: Bool = false) -> Float {
         // A grid point computed back through log/pow rarely lands exactly on the integer it
         // came from, and a bare floor() would then hand back the value we started on — the
         // press would do nothing.
         let epsilon: Float = 1e-4
+        if extraDim, current < dimFloor - epsilon || (!up && current <= dimFloor + epsilon) {
+            let grid = fine ? dimStep / 4 : dimStep
+            let position = current / grid
+            let target = up ? (position + epsilon).rounded(.down) + 1
+                            : (position - epsilon).rounded(.up) - 1
+            return min(max(target * grid, 0), dimFloor)
+        }
         let grid: Float = fine ? 0.25 : 1
         let position = notch(current) / grid
         let target = up ? (position + epsilon).rounded(.down) + 1
                         : (position - epsilon).rounded(.up) - 1
         return min(max(level(target * grid), 0), ceiling)
+    }
+
+    // MARK: - Extra dim (built-in panel, opt-in)
+
+    /// The lowest backlight notch. With extra dim on, the backlight holds here and everything
+    /// between it and off is gamma. Measured on this panel: below 1/16 the backlight curve
+    /// flattens and bottoms out at 0.61x the light of 1/16 before switching off, so the
+    /// slice is worth far more as gamma than as backlight.
+    static let dimFloor: Float = 1 / notchesToMax
+
+    /// Plain key presses between the floor and off. The last one is the darkest.
+    static let dimPresses: Float = 4
+
+    /// One plain press inside the slice: 1/80, so the four presses land on 4/80...1/80.
+    static let dimStep: Float = dimFloor / (dimPresses + 1)
+
+    /// Gamma factor on the darkest press. Light goes roughly as factor^2.2, so 0.1 is about
+    /// 1/160 of the floor's light.
+    /// ponytail: picked, not measured (no light sensor). Tune by eye in a dark room.
+    static let dimMinFactor: Float = 0.1
+
+    /// Gamma factor for a level inside the extra-dim slice, nil outside it. Geometric per
+    /// press, so every press darkens by the same ratio; anything below the last press (a
+    /// slider dragged near 0) holds at the darkest rather than going further.
+    static func dimFactor(_ level: Float) -> Float? {
+        guard level > 0, level < dimFloor - 1e-4 else { return nil }
+        let press = max(level / dimStep, 1)
+        return pow(dimMinFactor, (dimPresses + 1 - press) / dimPresses)
     }
 }

@@ -31,10 +31,10 @@ func section(_ title: String) { print("\n\(title)") }
 func pct(_ v: Float) -> String { "\(Int((v * 100).rounded()))%" }
 
 func step(_ from: Float, _ up: Bool, ceiling: Float = 1.59, fine: Bool = false,
-          expected: Float, _ why: String) {
-    let got = Detent.next(from: from, up: up, ceiling: ceiling, fine: fine)
-    expect(abs(got - expected) < 0.002,
-           "\(pct(from)) \(up ? "up" : "down")\(fine ? " ⌥⇧" : "") -> \(pct(got)) "
+          extraDim: Bool = false, expected: Float, _ why: String) {
+    let got = Detent.next(from: from, up: up, ceiling: ceiling, fine: fine, extraDim: extraDim)
+    expect(abs(got - expected) < 0.0005,
+           "\(from) \(up ? "up" : "down")\(fine ? " ⌥⇧" : "")\(extraDim ? " dim" : "") -> \(got) "
            + "(expected \(pct(expected))) — \(why)")
 }
 
@@ -61,6 +61,34 @@ step(0.5000, true,  fine: true, expected: 0.515625, "1/64 mid-scale")
 step(1.0000, false, fine: true, expected: 0.984375, "fine step below 100%")
 step(1.0000, true,  fine: true, expected: 1.0407,   "fine step into XDR")
 step(1.5900, false, fine: true, expected: 1.5490,   "fine step down off the ceiling")
+
+section("Detent — extra dim: four presses between 1/16 and off")
+step(0.0625, false, extraDim: true, expected: 0.0500, "first press below the backlight floor")
+step(0.0500, false, extraDim: true, expected: 0.0375, "second")
+step(0.0375, false, extraDim: true, expected: 0.0250, "third")
+step(0.0250, false, extraDim: true, expected: 0.0125, "fourth is the darkest")
+step(0.0125, false, extraDim: true, expected: 0.0000, "fifth turns the backlight off")
+step(0.0000, true,  extraDim: true, expected: 0.0125, "off comes back at the darkest")
+step(0.0500, true,  extraDim: true, expected: 0.0625, "back up onto the floor")
+step(0.0625, true,  extraDim: true, expected: 0.1250, "above the floor, Apple's notches again")
+step(0.0700, false, extraDim: true, expected: 0.0625, "off-grid above the floor lands on it first")
+step(0.0625, false, fine: true, extraDim: true, expected: 0.059375, "Option+Shift quarters the dim step")
+step(0.0625, false, expected: 0.0000, "with extra dim off, 1/16 still goes straight to off")
+
+section("Detent — extra dim gamma factor")
+func factor(_ level: Float, _ expected: Float?, _ why: String) {
+    let got = Detent.dimFactor(level)
+    let ok = (got == nil && expected == nil)
+        || (got != nil && expected != nil && abs(got! - expected!) < 0.001)
+    expect(ok, "dimFactor(\(level)) = \(String(describing: got)) (expected \(String(describing: expected))) — \(why)")
+}
+factor(0.0625, nil,    "the floor itself is undimmed")
+factor(0.5,    nil,    "backlight range is undimmed")
+factor(0,      nil,    "off is the backlight, not gamma")
+factor(0.0500, 0.5623, "first press: 0.1^(1/4)")
+factor(0.0250, 0.1778, "third press: 0.1^(3/4)")
+factor(0.0125, 0.1,    "last press is the darkest")
+factor(0.0050, 0.1,    "a slider below the last press holds at the darkest")
 
 section("Detent — external displays cap at 100%")
 step(0.9375, true, ceiling: 1.0, expected: 1.0, "reaches maximum")
@@ -397,6 +425,8 @@ if settings.panes.count == paneNames.count, tabItems.count == paneNames.count,
            && !(buttons[0] + buttons[1]).contains { $0.title.contains("Space")
                || $0.title.contains("Restore") || $0.title.contains("Fullscreen") },
            "every Space control is in the Experimental pane, away from the everyday ones")
+    expect(buttons[0].first { $0.title == "Extra Dim" }?.state == .off,
+           "Extra Dim is in General and renders off by default")
     expect(button("Enable Experimental Space Writes")?.state == .off,
            "the Settings write opt-in renders off by default")
     expect(button("Automatically Restore Layouts")?.isEnabled == false,

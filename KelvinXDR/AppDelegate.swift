@@ -141,6 +141,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         get { flag("SmoothTransitions", default: true) }
         set { UserDefaults.standard.set(newValue, forKey: "SmoothTransitions"); controller.smooth = newValue }
     }
+    /// Opt-in: below the built-in's lowest backlight notch, dim the gamma table instead of
+    /// letting the keys jump straight to off. Off by default: the measured backlight floor
+    /// (0.61x the light of 1/16) is all most people want, and gamma dimming costs contrast.
+    private var extraDim: Bool { flag("ExtraDimBuiltIn", default: false) }
+
+    /// Where the built-in sits inside the extra-dim slice, nil when it is not dimmed.
+    ///
+    /// Persisted, unlike the backlight half of the scale: macOS keeps no record of a gamma dim,
+    /// so nothing else could tell us after a relaunch. Only meaningful while the backlight is
+    /// still on the floor we parked it at; anything else means it was moved under us.
+    private var dimLevel: Float? {
+        get {
+            guard extraDim, let builtIn = builtInDisplay,
+                  abs(builtIn.brightness - Double(Detent.dimFloor)) < 0.001,
+                  UserDefaults.standard.object(forKey: "ExtraDimLevel") != nil else { return nil }
+            let stored = UserDefaults.standard.float(forKey: "ExtraDimLevel")
+            return Detent.dimFactor(stored) != nil ? stored : nil
+        }
+        set {
+            if let value = newValue { UserDefaults.standard.set(value, forKey: "ExtraDimLevel") }
+            else { UserDefaults.standard.removeObject(forKey: "ExtraDimLevel") }
+        }
+    }
+
     /// Draw level changes in the stock macOS bezel instead of the compact HUD.
     ///
     /// Style only. We still own the value and still swallow the key either way — brightness
@@ -226,6 +250,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // queued write has reached the panel, so it returned the pre-press value and then
         // overwrote the freshly-set one with it.
         //
+        // Inside the extra-dim slice the backlight is parked on its floor and the level lives
+        // in the gamma table, so the backlight alone would read as 1/16.
+        if let dim = dimLevel { return dim }
         // A backlight below maximum means something pulled it down, and a boost is meaningless
         // there — report the backlight and let applyState drop the gamma.
         return builtIn.brightness < backlightMax ? Float(builtIn.brightness) : xdrFactor
@@ -238,14 +265,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // `>= backlightMax`, not `>= 1.0`: a value inside the getter's dead band would
         // otherwise leave the backlight just short of maximum while the slider read 100%.
         if target >= Float(backlightMax) {
+            dimLevel = nil
             xdrFactor = target
             // Gamma spends headroom above SDR white, so the panel has to already be at
             // maximum for any of it to show.
             if builtIn.brightness < 1.0 {
                 controller.set(builtIn, brightness: 1.0, screen: builtInScreen, animated: false)
             }
+        } else if extraDim, Detent.dimFactor(target) != nil {
+            // Below the backlight's floor: hold the backlight there and let applyState dim
+            // the gamma table the rest of the way.
+            xdrFactor = 1.0
+            if abs(builtIn.brightness - Double(Detent.dimFloor)) >= 0.001 {
+                controller.set(builtIn, brightness: Double(Detent.dimFloor), screen: builtInScreen, animated: false)
+            }
+            dimLevel = target
         } else {
             xdrFactor = 1.0
+            dimLevel = nil
             controller.set(builtIn, brightness: Double(target), screen: builtInScreen, animated: false)
         }
         applyState()
@@ -383,6 +420,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             displays = [ManagedDisplay(id: id, name: builtIn.localizedName, isBuiltIn: true,
                                        hardware: .appleNative, softwareFraction: 0,
                                        brightness: Double(AppleBrightness.get(id) ?? 1))]
+            AppleBrightness.observe(id) { [weak self] in self?.backlightChanged() }
         }
 
         suspended = excluded.contains(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "")
@@ -614,7 +652,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     // The unified scale runs to 159%, so the keys keep climbing past the top
                     // of the backlight into the XDR range instead of stopping at 100%.
                     // setLevel pins the backlight and re-runs applyState on the way through.
-                    let next = Detent.next(from: level, up: up, ceiling: maxLevel, fine: fine)
+                    let next = Detent.next(from: level, up: up, ceiling: maxLevel, fine: fine,
+                                           extraDim: extraDim)
                     setLevel(next)
                     builtInTarget = next
                     sync(display, .brightness, Double(next))
@@ -754,7 +793,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 mark: Double(1.0 / maxLevel),
                 // The strip keeps Apple's 1/16 notch and simply runs longer, so the chiclets
                 // past the 16th *are* the XDR range rather than a rescaled 0...100%.
-                chiclets: (UInt32(max(0, Detent.notch(shown).rounded())),
+                // At least one lit chiclet whenever the panel is on, so the extra-dim slice
+                // (under one notch) does not draw like off.
+                chiclets: (UInt32(shown > 0 ? max(1, Detent.notch(shown).rounded()) : 0),
                            UInt32(max(1, Detent.notch(maxLevel).rounded()))),
                 onScrub: { [weak self] fraction in self?.scrubBuiltIn(to: fraction) })
     }
@@ -850,9 +891,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             hdrWait = nil
             trigger.setEDREnabled(false)
             window.orderOut(nil)
-            // Below 100% the backlight does the dimming, so there is never a sub-1.0 gamma
-            // table to hold on the built-in — anything left over gets handed back.
-            if let id = builtInScreen?.displayID { GammaBoost.restore(id) }
+            // Below 100% the backlight does the dimming, so the table is handed back, except
+            // inside the opt-in extra-dim slice under the backlight's floor. This is the only
+            // writer of the built-in's table: boost above 100%, dim below 1/16, nothing between.
+            if let id = builtInScreen?.displayID {
+                if let factor = dimLevel.flatMap(Detent.dimFactor) {
+                    GammaBoost.apply(factor: factor, to: id)
+                } else {
+                    GammaBoost.restore(id)
+                }
+            }
         }
 
         // Circled sun, not a bare one: a plain sun.max was indistinguishable from
@@ -901,6 +949,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         applyState()
     }
 
+    private var backlightSettle: Timer?
+
+    /// DisplayServices reports every backlight change, our own writes included. Coalesced and
+    /// read back only once the burst has been quiet for a moment, so every write we queued has
+    /// landed: reading mid-burst would return the value from before a press, which is the
+    /// stale read `refreshBuiltInBrightness` exists to avoid.
+    private func backlightChanged() {
+        backlightSettle?.invalidate()
+        // .common: a default-mode timer pauses while the status menu is open.
+        let timer = Timer(timeInterval: 0.25, repeats: false) { [weak self] _ in
+            guard let self = self else { return }
+            self.backlightSettle = nil
+            self.reapply()
+            if let builtIn = self.builtInDisplay { self.sync(builtIn, .brightness, Double(self.level)) }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        backlightSettle = timer
+    }
+
     /// Pull the built-in's backlight back from the hardware into our model.
     ///
     /// Auto-brightness is on by default, and Control Center and the ambient sensor move the
@@ -912,6 +979,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func refreshBuiltInBrightness() {
         guard let builtIn = builtInDisplay, let live = AppleBrightness.get(builtIn.id) else { return }
         builtIn.brightness = Double(live)
+        // Something else (auto-brightness, Control Center) moved the backlight off the floor
+        // the dim is parked on: drop the dim for good rather than stack it on their level,
+        // and so it cannot come back if the backlight later passes through 1/16 again.
+        if abs(live - Detent.dimFloor) >= 0.001 { dimLevel = nil }
     }
 
     /// The display the pointer is on, matching how the media keys pick their target.
@@ -960,6 +1031,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         suspended = excluded.contains(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "")
         if let screen = builtInScreen { positionTrigger(on: screen) }
         shortcuts.reload()
+        // Turning extra dim off hands the table back and leaves the backlight on its floor.
+        if !extraDim { dimLevel = nil }
         applyState()
         rebuildMenu()
     }

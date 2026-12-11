@@ -9,7 +9,9 @@
 //      it also brightens protected video planes that the compositor may not read.
 //
 //   2. Software dimming (factor < 1.0) for displays with no working DDC, and to continue
-//      dimming below a monitor's hardware minimum all the way to black.
+//      dimming below a monitor's hardware minimum all the way to black. The built-in uses
+//      this too, but only with Extra Dim on and only below its lowest backlight notch; the
+//      boost and the dim never overlap, and AppDelegate.applyState is the one writer.
 //
 //  Technique from BrightIntosh (GPL-3.0) — github.com/niklasr22/BrightIntosh
 //

@@ -31,6 +31,36 @@ enum AppleBrightness {
     /// Tells the system the level moved, so its own UI and any observers stay in sync.
     private static let changedFn: ChangedFn? = symbol("DisplayServicesBrightnessChanged", as: ChangedFn.self)
 
+    private typealias ObserverFn = @convention(c) (
+        CFNotificationCenter?, UnsafeMutableRawPointer?, CFNotificationName?, UnsafeRawPointer?, CFDictionary?) -> Void
+    private typealias RegisterFn = @convention(c) (CGDirectDisplayID, CGDirectDisplayID, ObserverFn) -> Int32
+    private static let registerFn: RegisterFn? =
+        symbol("DisplayServicesRegisterForBrightnessChangeNotifications", as: RegisterFn.self)
+
+    /// Main thread only, like everything that calls `observe`.
+    private static var onChange: (() -> Void)?
+    private static var observed: Set<CGDirectDisplayID> = []
+
+    /// Run `handler` on the main thread whenever anything moves this display's backlight:
+    /// Control Center, the ambient light sensor, another app, or us.
+    ///
+    /// didChangeScreenParameters is not that signal. Measured here, it caught one of three
+    /// outside changes, so the cached level drifted and a key press stepped from a stale value.
+    /// This callback fired for all of them, from another process, with the new value.
+    static func observe(_ display: CGDirectDisplayID, _ handler: @escaping () -> Void) {
+        onChange = handler
+        guard let registerFn = registerFn, !observed.contains(display) else { return }
+        let status = registerFn(display, display, { _, _, _, _, _ in
+            // Common modes, not main.async: the status menu's tracking loop starves the plain
+            // main queue, and a change made while the menu is open still has to land.
+            CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue) {
+                AppleBrightness.onChange?()
+            }
+            CFRunLoopWakeUp(CFRunLoopGetMain())
+        })
+        if status == 0 { observed.insert(display) }
+    }
+
     static func supported(_ display: CGDirectDisplayID) -> Bool {
         guard let canFn = canFn else { return false }
         return canFn(display) != 0

@@ -547,6 +547,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         levelsStack.spacing = 6
         general.addArrangedSubview(levelsStack)
 
+        let extraDim = NSButton(checkboxWithTitle: "Extra Dim", target: self,
+                                action: #selector(extraDimChanged(_:)))
+        extraDim.state = UserDefaults.standard.bool(forKey: "ExtraDimBuiltIn") ? .on : .off
+        general.addArrangedSubview(extraDim)
+        general.addArrangedSubview(paragraph(
+            "Go darker than the lowest backlight level before turning off."))
+
         general.addArrangedSubview(NSBox.separator())
         general.addArrangedSubview(label("Pause the boost for these apps", 13, .semibold))
         general.addArrangedSubview(paragraph(
@@ -712,6 +719,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     // MARK: - Actions
+
+    @objc private func extraDimChanged(_ sender: NSButton) {
+        UserDefaults.standard.set(sender.state == .on, forKey: "ExtraDimBuiltIn")
+        onChange?()
+    }
 
     @objc private func cornerChanged(_ sender: NSPopUpButton) {
         let index = sender.indexOfSelectedItem
