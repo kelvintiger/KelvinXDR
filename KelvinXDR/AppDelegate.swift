@@ -623,6 +623,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                          value: UInt16((contrast * Double(display.ddcContrastMax)).rounded()))
     }
 
+    private func brightnessMaximum(for display: ManagedDisplay) -> Double {
+        display.isBuiltIn ? Double(maxLevel) : 1
+    }
+
+    private func applyBrightnessChange(from source: ManagedDisplay, value: Double,
+                                       animated: Bool? = nil) {
+        let sourceMaximum = brightnessMaximum(for: source)
+        let targets = syncAll
+            ? displays.filter { $0.hasHardware || $0.softwareFraction > 0 }
+            : [source]
+        for target in targets {
+            let targetValue = ManagedDisplay.mapBrightness(value, fromMaximum: sourceMaximum,
+                                                            toMaximum: brightnessMaximum(for: target))
+            if target.isBuiltIn {
+                setLevel(Float(targetValue))
+            } else {
+                applyBrightness(target, targetValue, animated: animated)
+            }
+            sync(target, .brightness, targetValue)
+        }
+    }
+
     private func handleMediaKey(_ key: MediaKeys.Key, on screen: NSScreen,
                                 modifiers: NSEvent.ModifierFlags) -> Bool {
         guard let id = screen.displayID, let target = display(for: id) else { return false }
@@ -643,27 +665,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         switch key {
         case .brightnessUp, .brightnessDown:
             let up = key == .brightnessUp
-            let targets = syncAll ? displays.filter { $0.hasHardware || $0.softwareFraction > 0 } : [target]
-            // Remember what we asked for. Re-reading `level` afterwards would report the value
-            // from before the press, because the backlight write is still queued.
-            var builtInTarget: Float?
-            for display in targets {
-                if display.isBuiltIn {
-                    // The unified scale runs to 159%, so the keys keep climbing past the top
-                    // of the backlight into the XDR range instead of stopping at 100%.
-                    // setLevel pins the backlight and re-runs applyState on the way through.
-                    let next = Detent.next(from: level, up: up, ceiling: maxLevel, fine: fine,
-                                           extraDim: extraDim)
-                    setLevel(next)
-                    builtInTarget = next
-                    sync(display, .brightness, Double(next))
-                } else {
-                    applyBrightness(display, Double(Detent.next(from: Float(display.brightness), up: up, ceiling: 1, fine: fine)))
-                    sync(display, .brightness, display.brightness)
-                }
-            }
-            if target.isBuiltIn, let shown = builtInTarget {
-                showBuiltInOSD(on: screen, level: shown)
+            let current = target.isBuiltIn ? level : Float(target.brightness)
+            let next = Detent.next(from: current, up: up, ceiling: Float(brightnessMaximum(for: target)),
+                                   fine: fine, extraDim: target.isBuiltIn && extraDim)
+            applyBrightnessChange(from: target, value: Double(next))
+            if target.isBuiltIn {
+                showBuiltInOSD(on: screen, level: next)
             } else {
                 // weak target: hotplug rescans replace the whole display list, and the HUD
                 // stays interactive after the keypress — a strongly-held stale display would
@@ -810,21 +817,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: - HUD dragging
     //
-    // The fraction is the position along the track, which for the built-in panel is not the
-    // brightness — the track spans 0...maxLevel. Each of these maps back, applies, and pushes
-    // the result into both the HUD and the menu row.
-
     private func scrubBuiltIn(to fraction: Double) {
-        let value = min(max(Float(fraction) * maxLevel, 0), maxLevel)
-        setLevel(value)
-        if let display = builtInDisplay { sync(display, .brightness, Double(value)) }
-        osd.update(value: Double(value / maxLevel))
+        guard let display = builtInDisplay else { return }
+        let fraction = min(max(fraction, 0), 1)
+        applyBrightnessChange(from: display, value: fraction * brightnessMaximum(for: display),
+                              animated: false)
+        osd.update(value: fraction)
     }
 
     private func scrub(_ display: ManagedDisplay, to fraction: Double) {
         let value = min(max(fraction, 0), 1)
-        applyBrightness(display, value, animated: false)
-        sync(display, .brightness, value)
+        applyBrightnessChange(from: display, value: value, animated: false)
         osd.update(value: value)
     }
 
@@ -1006,14 +1009,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .maximumBrightness:
             guard let screen = cursorScreen, let id = screen.displayID,
                   let target = display(for: id) else { return }
+            let maximum = brightnessMaximum(for: target)
+            applyBrightnessChange(from: target, value: maximum, animated: false)
             if target.isBuiltIn {
-                let shown = maxLevel
-                setLevel(shown)
-                sync(target, .brightness, Double(shown))
-                showBuiltInOSD(on: screen, level: shown)
+                showBuiltInOSD(on: screen, level: Float(maximum))
             } else {
-                applyBrightness(target, 1.0, animated: false)
-                sync(target, .brightness, target.brightness)
                 showOSD(on: screen, symbol: "sun.max.fill", image: .brightness,
                         value: target.brightness,
                         onScrub: { [weak self, weak target] fraction in
@@ -1254,27 +1254,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func applyRow(_ display: ManagedDisplay, _ kind: Row, _ value: Double) {
         switch kind {
         case .brightness:
-            // One case for the built-in's slider and an external's alike, so Sync All runs
-            // both ways. It used to be one-directional: an external's slider moved the
-            // built-in, the built-in's own slider moved nothing else.
-            let targets = syncAll ? displays.filter { $0.hasHardware || $0.softwareFraction > 0 } : [display]
-            for target in targets {
-                // The built-in lives on the 0...1.59 level model. Routing it through the raw
-                // external path moved the backlight under a still-scaled gamma table and left
-                // xdrFactor stale — dragging an external back to 100% then silently re-engaged
-                // a boost the built-in's own slider would have cleared. setLevel keeps model,
-                // gamma and trigger in step; handleMediaKey already special-cases this.
-                if target.isBuiltIn {
-                    setLevel(Float(value))
-                    sync(target, .brightness, value)
-                } else {
-                    // Only the built-in has a range above 100%; its slider past that point
-                    // holds every other display at full.
-                    let capped = min(value, 1)
-                    applyBrightness(target, capped, animated: false)
-                    sync(target, .brightness, capped)
-                }
-            }
+            applyBrightnessChange(from: display, value: value, animated: false)
 
         case .contrast:
             // Contrast is only meaningful on displays with DDC, so the built-in and any

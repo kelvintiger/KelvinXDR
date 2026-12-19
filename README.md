@@ -67,6 +67,8 @@ gets too warm.
 **External monitors over DDC/CI.** Real hardware brightness, contrast, volume and mute, the
 same settings the monitor's own buttons change, not a software dim.
 
+**Sync All Displays** matches each display's position within its full brightness range, including XDR. For example, 100% on a built-in panel that reaches 159% maps to about 63% on a 0–100% external monitor. The slider percentages still show each display's own scale.
+
 **Media keys follow your cursor.** Brightness and volume keys apply to whichever display the
 pointer is on. Volume keys drive a monitor's speakers only when that monitor is actually the
 audio output; otherwise they drive the device you can hear. Option opens the matching System

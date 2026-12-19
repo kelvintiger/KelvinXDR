@@ -643,6 +643,18 @@ expect(DDC.drives(screenSerial: 0, serviceSerial: 0, answered: true),
 expect(!DDC.drives(screenSerial: 111, serviceSerial: 222, answered: false),
        "a bind made despite differing serials has to answer too")
 
+section("Brightness sync — match positions across SDR and XDR sliders")
+expect(abs(ManagedDisplay.mapBrightness(1, fromMaximum: 1.59, toMaximum: 1) - 0.62893) < 1e-5,
+       "100% SDR white on the built-in panel maps to about 63% of an external slider")
+expect(abs(ManagedDisplay.mapBrightness(0.75, fromMaximum: 1, toMaximum: 1.59) - 1.1925) < 1e-9,
+       "75% on an external slider maps into the built-in panel's XDR range")
+expect(ManagedDisplay.mapBrightness(1.59, fromMaximum: 1.59, toMaximum: 1) == 1
+       && ManagedDisplay.mapBrightness(1, fromMaximum: 1, toMaximum: 1.59) == 1.59,
+       "maximum on either display reaches maximum on the other")
+expect(ManagedDisplay.mapBrightness(0, fromMaximum: 1, toMaximum: 1.59) == 0
+       && ManagedDisplay.mapBrightness(0.5, fromMaximum: 1, toMaximum: 1) == 0.5,
+       "zero stays zero, and displays with the same ceiling keep the same value")
+
 // MARK: - Combined brightness scale
 
 // `brightness` is one 0...1 value whose bottom `softwareFraction` is software dimming; the

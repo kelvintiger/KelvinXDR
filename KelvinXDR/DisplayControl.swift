@@ -74,6 +74,12 @@ final class ManagedDisplay {
         self.muted = muted
     }
 
+    /// Translate a slider position between displays with different brightness ceilings.
+    static func mapBrightness(_ value: Double, fromMaximum: Double, toMaximum: Double) -> Double {
+        let fraction = min(max(value / fromMaximum, 0), 1)
+        return fraction * toMaximum
+    }
+
     /// Split a combined 0...1 value into what the hardware and the software layer each do.
     func split(_ value: Double) -> (hardware: Double, software: Double) {
         let v = min(max(value, 0), 1)
