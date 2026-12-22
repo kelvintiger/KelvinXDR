@@ -631,17 +631,17 @@ binds([(0, "DELL U2720Q")], [], [nil], "no services, no bind")
 // A bind that did not come from the serial is an inference. Behind a dock that drops the I2C
 // channel it produced a DDC display whose slider moved nothing, where the same monitor used to
 // get the shade overlay — which at least dims.
-section("DDC — an inferred bind has to answer before it is trusted")
-expect(DDC.drives(screenSerial: 111, serviceSerial: 111, answered: false),
-       "a serial match stands even when the first read fails, as it always did")
-expect(DDC.drives(screenSerial: 111, serviceSerial: 111, answered: true),
-       "a serial match that answers is DDC")
-expect(!DDC.drives(screenSerial: 0, serviceSerial: 0, answered: false),
-       "serial 0 on both sides is not a match: silent means the shade, not a dead slider")
-expect(DDC.drives(screenSerial: 0, serviceSerial: 0, answered: true),
-       "a name or leftover bind that answers a brightness read is DDC")
-expect(!DDC.drives(screenSerial: 111, serviceSerial: 222, answered: false),
-       "a bind made despite differing serials has to answer too")
+section("DDC — a matching serial does not prove the transport works")
+expect(!DDC.drives(screenSerial: 111, serviceSerial: 111, requestSent: false, answered: false),
+       "use software dimming when the brightness request cannot be sent")
+expect(DDC.drives(screenSerial: 111, serviceSerial: 111, requestSent: true, answered: false),
+       "preserve a transport that accepts requests for a serial-matched display")
+expect(DDC.drives(screenSerial: 111, serviceSerial: 111, requestSent: true, answered: true),
+       "a serial match with a valid brightness reply uses DDC")
+expect(!DDC.drives(screenSerial: 0, serviceSerial: 0, requestSent: true, answered: false),
+       "an inferred match with no reply uses software dimming")
+expect(DDC.drives(screenSerial: 0, serviceSerial: 0, requestSent: true, answered: true),
+       "a valid brightness reply confirms an inferred match")
 
 // MARK: - Combined brightness scale
 

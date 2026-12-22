@@ -83,8 +83,9 @@ putting the displays to sleep. Recorded in the settings window; no Accessibility
 needed for these.
 
 **Software dimming below the hardware floor.** Gamma dimming continues past a monitor's own
-minimum, down to black. Displays with neither DDC nor a gamma table (AirPlay, Sidecar,
-DisplayLink) fall back to a shade overlay.
+minimum, down to black. Displays without usable hardware brightness control fall back to a
+shade overlay across the full slider range, including monitors behind a dock that cannot
+send DDC brightness commands. Set the monitor itself to the brightest level you want to use.
 
 **The boost follows the backlight.** Gamma above SDR white only means anything while the
 panel is at full backlight, so if anything drops the backlight below maximum, the boost

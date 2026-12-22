@@ -131,15 +131,13 @@ enum DDC {
         return bound
     }
 
-    /// Whether a display `match` bound should be driven over DDC at all.
-    ///
-    /// A serial that matches is the monitor's own word for which service is its own, so that
-    /// bind stands even when a read fails — a slow first reply is no reason to lose the
-    /// slider. A bind by name or as the leftover pair is an inference, and has to be backed
-    /// by a brightness read that came back: a dock that drops the I2C channel otherwise
-    /// leaves a slider that moves nothing, where the shade overlay would at least have dimmed.
-    static func drives(screenSerial: Int64, serviceSerial: Int64, answered: Bool) -> Bool {
-        (screenSerial != 0 && screenSerial == serviceSerial) || answered
+    /// A matching serial identifies the service, but an I2C transport that cannot even
+    /// send the brightness request cannot drive the screen. If the request was sent,
+    /// preserve exact-serial bindings for displays that accept writes but don't answer reads.
+    /// Inferred bindings still require a valid brightness reply.
+    static func drives(screenSerial: Int64, serviceSerial: Int64,
+                       requestSent: Bool, answered: Bool) -> Bool {
+        answered || (requestSent && screenSerial != 0 && screenSerial == serviceSerial)
     }
 
     private static func property(_ entry: io_service_t, _ key: String) -> Any? {
@@ -170,16 +168,32 @@ enum DDC {
 
     // MARK: - I2C
 
+    typealias Level = (current: UInt16, max: UInt16)
+
+    struct BrightnessProbe {
+        let level: Level?
+        let requestSent: Bool
+    }
+
+    static func probeBrightness(_ service: IOAVService) -> BrightnessProbe {
+        readFeature(service, brightness, retries: 4)
+    }
+
     /// - retries: each one costs ~240ms against a register the monitor never answers, with
     ///   the bus lock held throughout — so a refresh that only wants a fresher number than
     ///   the one it already has should pass a low value.
-    static func read(_ service: IOAVService, _ command: UInt8,
-                     retries: Int = 4) -> (current: UInt16, max: UInt16)? {
+    static func read(_ service: IOAVService, _ command: UInt8, retries: Int = 4) -> Level? {
+        readFeature(service, command, retries: retries).level
+    }
+
+    private static func readFeature(_ service: IOAVService, _ command: UInt8,
+                                    retries: Int) -> BrightnessProbe {
         var send: [UInt8] = [command]
         var reply = [UInt8](repeating: 0, count: 11)
-        guard communicate(service, send: &send, reply: &reply, retries: retries,
-                          expecting: command) else { return nil }
-        return parseReply(reply, command: command)
+        let result = communicate(service, send: &send, reply: &reply, retries: retries,
+                                 expecting: command)
+        let level = result == .success ? parseReply(reply, command: command) : nil
+        return BrightnessProbe(level: level, requestSent: result != .notSent)
     }
 
     /// Validate and unpack a Get-VCP-Feature reply. Internal so the hardware-free tests can
@@ -203,7 +217,7 @@ enum DDC {
     static func write(_ service: IOAVService, _ command: UInt8, _ value: UInt16, retries: Int = 4) -> Bool {
         var send: [UInt8] = [command, UInt8(value >> 8), UInt8(value & 255)]
         var reply: [UInt8] = []
-        return communicate(service, send: &send, reply: &reply, retries: retries)
+        return communicate(service, send: &send, reply: &reply, retries: retries) == .success
     }
 
     /// Coalescing, per-display writer.
@@ -275,6 +289,10 @@ enum DDC {
         return lock
     }
 
+    private enum ExchangeResult: Equatable {
+        case notSent, noReply, success
+    }
+
     /// - expecting: for reads, the VCP opcode the reply must echo. The monitor holds ONE
     ///   reply buffer and overwrites it when it gets around to a request, so a checksum-valid
     ///   reply echoing a previous opcode means "not ready yet", not "failed" — the right move
@@ -283,7 +301,7 @@ enum DDC {
     ///   session, which is exactly how a panel "loses" its volume row until the next hotplug.
     ///   Measured on both LGs: the first request after bus idle can take >50ms to answer.
     private static func communicate(_ service: IOAVService, send: inout [UInt8], reply: inout [UInt8],
-                                    retries: Int = 4, expecting: UInt8? = nil) -> Bool {
+                                    retries: Int = 4, expecting: UInt8? = nil) -> ExchangeResult {
         var packet: [UInt8] = [UInt8(0x80 | (send.count + 1)), UInt8(send.count)] + send + [0]
         packet[packet.count - 1] = checksum(
             send.count == 1 ? sevenBitAddress << 1 : sevenBitAddress << 1 ^ dataAddress,
@@ -293,15 +311,20 @@ enum DDC {
         lock.lock()
         defer { lock.unlock() }
 
-        var success = false
+        var requestSent = false
         for _ in 0...max(retries, 0) {
+            var sent = false
             for _ in 1...2 {
                 usleep(10000)
-                success = IOAVServiceWriteI2C(service, UInt32(sevenBitAddress), UInt32(dataAddress),
-                                              &packet, UInt32(packet.count)) == 0
+                if IOAVServiceWriteI2C(service, UInt32(sevenBitAddress), UInt32(dataAddress),
+                                      &packet, UInt32(packet.count)) == 0 {
+                    sent = true
+                }
             }
-            if !reply.isEmpty {
-                success = false
+            requestSent = requestSent || sent
+            if reply.isEmpty {
+                if sent { return .success }
+            } else if requestSent {
                 for _ in 0..<4 {
                     usleep(50000)
                     guard IOAVServiceReadI2C(service, UInt32(sevenBitAddress), 0, &reply, UInt32(reply.count)) == 0,
@@ -309,14 +332,12 @@ enum DDC {
                     else { continue }
                     // A stale echo: our request has not been processed yet. Keep reading.
                     if let expecting = expecting, reply.count > 4, reply[4] != expecting { continue }
-                    success = true
-                    break
+                    return .success
                 }
             }
-            if success { return true }
             usleep(20000)
         }
-        return success
+        return requestSent ? .noReply : .notSent
     }
 
     private static func checksum(_ seed: UInt8, _ data: inout [UInt8], _ start: Int, _ end: Int) -> UInt8 {

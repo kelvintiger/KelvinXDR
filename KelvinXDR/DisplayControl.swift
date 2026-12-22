@@ -146,7 +146,10 @@ final class DisplayController {
         let generationNow = nextGeneration(display.id)
 
         guard shouldAnimate else {
-            queue.async { self.write(display, target, screen: screen, fast: false) }
+            queue.async {
+                guard self.isCurrent(display.id, generationNow) else { return }
+                self.write(display, target, screen: screen, generation: generationNow)
+            }
             return
         }
 
@@ -158,13 +161,13 @@ final class DisplayController {
                 guard self.isCurrent(display.id, generationNow) else { return }
                 let t = Double(step) / Double(steps)
                 let eased = 1 - pow(1 - t, 3)
-                self.write(display, from + (target - from) * eased, screen: screen, fast: step < steps)
+                self.write(display, from + (target - from) * eased, screen: screen, generation: generationNow)
                 usleep(useconds_t(180_000 / steps))
             }
         }
     }
 
-    private func write(_ display: ManagedDisplay, _ value: Double, screen: NSScreen?, fast: Bool) {
+    private func write(_ display: ManagedDisplay, _ value: Double, screen: NSScreen?, generation: Int) {
         let (hardware, software) = display.split(value)
 
         switch display.hardware {
@@ -194,10 +197,16 @@ final class DisplayController {
             // loop starves the plain main queue, so a shade slider dragged in the menu did
             // nothing on screen until the menu closed.
             CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue) {
-                if let screen = screen { self.shade.apply(level: CGFloat(software), to: screen) }
+                guard self.isCurrent(display.id, generation), let screen else { return }
+                self.shade.apply(level: CGFloat(software), to: screen)
             }
             CFRunLoopWakeUp(CFRunLoopGetMain())
         }
+    }
+
+    func clearShade(for display: CGDirectDisplayID) {
+        _ = nextGeneration(display)
+        shade.remove(display)
     }
 
     func clearAll() {

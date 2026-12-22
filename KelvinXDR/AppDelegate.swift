@@ -494,13 +494,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
             for (id, name) in screens {
                 let isBuiltIn = CGDisplayIsBuiltin(id) != 0
-                let b = serviceFor[id].flatMap { DDC.read($0.service, DDC.brightness) }
+                let probe = serviceFor[id].map { DDC.probeBrightness($0.service) }
 
-                // A display that fails this keeps whatever it had before DDC.match learned to
-                // bind without a serial: the native protocol, or the shade.
-                if let (serial, service) = serviceFor[id],
+                if let (serial, service) = serviceFor[id], let probe,
                    DDC.drives(screenSerial: Int64(CGDisplaySerialNumber(id)),
-                              serviceSerial: serial, answered: b != nil) {
+                              serviceSerial: serial, requestSent: probe.requestSent,
+                              answered: probe.level != nil) {
+                    let b = probe.level
                     let c = DDC.read(service, DDC.contrast)
                     let v = DDC.read(service, DDC.volume)
                     // No volume register means no speakers, and a mute read against a
@@ -536,6 +536,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
             DispatchQueue.main.async {
                 guard generation == self.refreshGeneration else { return }
+                let shaded = Set(found.filter { $0.software == .shade }.map { $0.id })
+                for display in self.displays where display.software == .shade && !shaded.contains(display.id) {
+                    self.controller.clearShade(for: display.id)
+                }
                 self.knownDisplays = Set(found.map { $0.id })
                 self.displays = found
                 self.rebuildMenu()
